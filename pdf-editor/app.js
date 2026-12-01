@@ -2,7 +2,10 @@
 /* 오프라인 PDF 편집기 — pdf.js(렌더링) + pdf-lib(저장/페이지 편집). 서버 통신 없음. */
 
 const pdfjsLib = window.pdfjsLib;
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
+if (window.SINGLE) {   // 단일 HTML 모드: 워커를 문서 안에서 꺼내 blob으로 실행
+  const w = document.getElementById('pdfWorker').textContent.replace(/<\\\/script/g, '</script');
+  pdfjsLib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([w], { type: 'text/javascript' }));
+} else pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
 const { PDFDocument, degrees } = PDFLib;
 
 const FONT = '"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","Noto Sans CJK KR",sans-serif';
@@ -157,7 +160,8 @@ async function loadDoc(bytes, keepScroll) {
   teardown();
   S.bytes = bytes;
   S.pdf = await pdfjsLib.getDocument({
-    data: bytes.slice(), cMapUrl: 'lib/cmaps/', cMapPacked: true, standardFontDataUrl: 'lib/standard_fonts/',
+    data: bytes.slice(),
+    ...(window.SINGLE ? {} : { cMapUrl: 'lib/cmaps/', cMapPacked: true, standardFontDataUrl: 'lib/standard_fonts/' }),
   }).promise;
   const host = $('pages'); host.innerHTML = '';
   S.pages = [];
@@ -655,5 +659,5 @@ window.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.ke
 buildTools(); applyToolUI(); updateUI();
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
   navigator.serviceWorker.register('sw.js').then(() => navigator.serviceWorker.ready).then(() => { $('offlineState').textContent = '✅ 오프라인 사용 준비 완료'; }).catch(() => { $('offlineState').textContent = '오프라인 캐시를 만들지 못했습니다'; });
-} else $('offlineState').textContent = 'HTTPS(또는 localhost)로 열면 오프라인 설치가 가능합니다';
+} else $('offlineState').textContent = window.SINGLE ? '🔒 이 파일 하나로 동작 · 네트워크 사용 안 함' : 'HTTPS(또는 localhost)로 열면 오프라인 설치가 가능합니다';
 window.__S = S; // 디버그/테스트용
