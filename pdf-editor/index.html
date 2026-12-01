@@ -2,14 +2,10 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<!--CSP-->
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#1f2430">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="PDF 편집기">
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icons/icon-180.png">
 <link rel="stylesheet" href="style.css">
 <title>오프라인 PDF 편집기</title>
 </head>
@@ -19,7 +15,7 @@
   <button id="btnUndo" class="ib" title="실행 취소" disabled><span>↶</span><small>취소</small></button>
   <div id="title">PDF 편집기</div>
   <button id="btnPages" class="ib" title="페이지 관리" disabled><span>📑</span><small>페이지</small></button>
-  <button id="btnSave" class="ib primary" title="저장" disabled><span>💾</span><small>저장</small></button>
+  <button id="btnSave" class="ib primary" title="저장·변환·인쇄" disabled><span>💾</span><small>저장</small></button>
 </header>
 
 <main id="scroller">
@@ -27,10 +23,14 @@
   <div id="empty">
     <div class="big">📄</div>
     <h1>오프라인 PDF 편집기</h1>
-    <p>인터넷 없이 기기 안에서만 동작합니다.<br>파일은 어디로도 전송되지 않습니다.</p>
-    <button id="btnOpen2" class="cta">PDF 파일 열기</button>
-    <p class="hint">또는 PDF 파일을 이 화면에 끌어다 놓으세요.</p>
-    <p id="offlineState" class="hint"></p>
+    <p>모든 처리는 이 기기 안에서만 이루어집니다.<br>네트워크 접속이 차단되어 있어 파일이 밖으로 나가지 않습니다.</p>
+    <div class="home">
+      <button id="homeOpen" class="cta">📂 PDF 열기 / 편집</button>
+      <button id="homeMerge">🧩 PDF 여러 개 합치기</button>
+      <button id="homeImg">🖼️ 이미지(PNG·JPG) → PDF</button>
+    </div>
+    <p class="hint">PDF 분할·이미지 변환·인쇄는 PDF를 연 뒤 <b>💾 저장</b> / <b>📑 페이지</b> 메뉴에서 할 수 있습니다.</p>
+    <p id="secState" class="hint"></p>
   </div>
 </main>
 
@@ -50,13 +50,88 @@
 
 <nav id="tools" aria-label="도구"></nav>
 
-<!-- 저장 시트 -->
+<!-- 저장 / 변환 / 인쇄 -->
 <div class="modal" id="saveSheet" hidden>
   <div class="sheet small">
-    <h2>저장</h2>
-    <button class="row" id="saveDownload">⬇ 기기에 저장 (다운로드)</button>
-    <button class="row" id="saveShare">📤 공유 / 다른 앱으로 보내기</button>
+    <h2>저장 · 변환 · 인쇄</h2>
+    <label class="fld">파일 이름<input id="saveName" type="text" autocomplete="off" spellcheck="false"></label>
+    <button class="row" id="saveCopy">💾 PDF 사본으로 저장</button>
+    <button class="row" id="saveImg">🖼️ 이미지로 변환 (PNG · JPG)</button>
+    <button class="row" id="saveSplit">✂️ PDF 분할 / 페이지 추출</button>
+    <button class="row" id="savePrint">🖨️ 인쇄</button>
     <button class="row ghost" data-close>닫기</button>
+  </div>
+</div>
+
+<!-- 새 작업 -->
+<div class="modal" id="newSheet" hidden>
+  <div class="sheet small">
+    <h2>새 작업</h2>
+    <button class="row" data-go="homeOpen">📂 PDF 열기 / 편집</button>
+    <button class="row" data-go="homeMerge">🧩 PDF 여러 개 합치기</button>
+    <button class="row" data-go="homeImg">🖼️ 이미지(PNG·JPG) → PDF</button>
+    <button class="row ghost" data-close>닫기</button>
+  </div>
+</div>
+
+<!-- 이미지 변환 -->
+<div class="modal" id="imgModal" hidden>
+  <div class="sheet small">
+    <h2>PDF → 이미지 변환</h2>
+    <div class="seg" id="imgFmt"><button data-v="png" class="on">PNG (무손실)</button><button data-v="jpeg">JPG</button></div>
+    <label class="fld" id="imgQBox" hidden>JPG 품질 <b id="imgQv">95</b><input id="imgQ" type="range" min="60" max="100" value="95"></label>
+    <label class="fld">해상도
+      <select id="imgDpi"><option value="72">72 dpi (화면용·작게)</option><option value="150">150 dpi (보통)</option><option value="200">200 dpi</option><option value="300" selected>300 dpi (인쇄용·선명)</option><option value="600">600 dpi (최고)</option></select></label>
+    <label class="fld">페이지 <input id="imgRange" type="text" placeholder="비우면 전체 · 예: 1-3, 5" autocomplete="off"></label>
+    <label class="chk"><input id="imgAnn" type="checkbox" checked> 내가 추가한 주석 포함</label>
+    <p class="hint" id="imgInfo"></p>
+    <div class="btns"><button class="ghost" data-close>취소</button><button class="primary" id="imgGo">변환·저장</button></div>
+  </div>
+</div>
+
+<!-- 분할 -->
+<div class="modal" id="splitModal" hidden>
+  <div class="sheet small">
+    <h2>PDF 분할 / 추출</h2>
+    <label class="chk"><input type="radio" name="sm" value="extract" checked> 지정한 페이지를 <b>하나의 PDF</b>로 추출</label>
+    <label class="chk"><input type="radio" name="sm" value="groups"> 범위마다 <b>각각 PDF</b>로 (세미콜론 ; 으로 구분)</label>
+    <label class="chk"><input type="radio" name="sm" value="every"> <b>N페이지씩</b> 나누기</label>
+    <label class="chk"><input type="radio" name="sm" value="single"> <b>한 페이지씩</b> 낱장으로</label>
+    <label class="fld" id="spRangeBox">페이지 <input id="spRange" type="text" autocomplete="off" placeholder="예: 1-3, 5"></label>
+    <label class="fld" id="spNBox" hidden>N <input id="spN" type="number" min="1" value="2" inputmode="numeric"></label>
+    <p class="hint" id="spInfo"></p>
+    <div class="btns"><button class="ghost" data-close>취소</button><button class="primary" id="spGo">분할·저장</button></div>
+  </div>
+</div>
+
+<!-- 인쇄 -->
+<div class="modal" id="printModal" hidden>
+  <div class="sheet small">
+    <h2>인쇄</h2>
+    <label class="fld">페이지 <input id="prRange" type="text" placeholder="비우면 전체 · 예: 1-3, 5" autocomplete="off"></label>
+    <label class="fld">품질
+      <select id="prDpi"><option value="150">표준 (150 dpi)</option><option value="200">고품질 (200 dpi)</option><option value="300" selected>최고 (300 dpi)</option></select></label>
+    <label class="fld">크기
+      <select id="prFit"><option value="fit">용지에 맞춤</option><option value="actual">실제 크기 (100%)</option></select></label>
+    <label class="chk"><input id="prAnn" type="checkbox" checked> 내가 추가한 주석 포함</label>
+    <div class="btns"><button class="ghost" data-close>취소</button><button class="primary" id="prGo">인쇄</button></div>
+  </div>
+</div>
+
+<!-- 파일 목록 (합치기 / 이미지→PDF) -->
+<div class="modal" id="listModal" hidden>
+  <div class="sheet small">
+    <h2 id="lmTitle"></h2>
+    <p class="hint" id="lmHint"></p>
+    <ol id="lmList"></ol>
+    <button id="lmAdd">＋ 파일 추가</button>
+    <div id="imgOpts" hidden>
+      <label class="fld">페이지 크기
+        <select id="ipSize"><option value="a4">A4에 맞춤</option><option value="letter">Letter에 맞춤</option><option value="orig">이미지 원본 크기 (DPI 정보 사용)</option></select></label>
+      <label class="fld">여백
+        <select id="ipMargin"><option value="0">없음</option><option value="10" selected>좁게 (10mm)</option><option value="20">보통 (20mm)</option></select></label>
+    </div>
+    <div class="btns"><button class="ghost" data-close>취소</button><button class="primary" id="lmOk">확인</button></div>
   </div>
 </div>
 
@@ -87,23 +162,33 @@
     </div>
     <div class="pact">
       <button id="pmBlank">＋ 빈 페이지</button>
-      <button id="pmMerge">＋ PDF 삽입</button>
+      <button id="pmPdf">＋ PDF 삽입</button>
+      <button id="pmImg">＋ 이미지 삽입</button>
+      <button id="pmSplit">✂️ 분할</button>
       <button id="pmUndo">↶ 되돌리기</button>
     </div>
-    <p class="hint">선택한 페이지 <b>뒤에</b> 추가됩니다.</p>
+    <div class="pact selbar">
+      <button id="pmAll">전체 선택</button>
+      <span id="pmSelInfo" class="hint"></span>
+    </div>
+    <div class="pact" id="pmSelAct" hidden>
+      <button data-s="l">⟲ 회전</button><button data-s="r">⟳ 회전</button>
+      <button data-s="dup">⧉ 복제</button><button data-s="ext">📤 추출</button>
+      <button data-s="img">🖼️ 이미지로</button><button data-s="del" class="danger">🗑 삭제</button>
+    </div>
     <div id="pgrid"></div>
   </div>
 </div>
 
 <div id="busy" hidden><div class="spin"></div><span id="busyMsg">처리 중…</span></div>
 <div id="toast" hidden></div>
+<div id="printArea"></div>
 
 <input type="file" id="fileOpen" accept="application/pdf,.pdf" hidden>
-<input type="file" id="fileMerge" accept="application/pdf,.pdf" hidden>
+<input type="file" id="fileAny" hidden>
 <input type="file" id="fileImg" accept="image/*" hidden>
 
-<script src="lib/pdf.min.js"></script>
-<script src="lib/pdf-lib.min.js"></script>
-<script src="app.js"></script>
+<!--SCRIPTS--><script src="lib/pdf-lib.min.js"></script>
+<script src="app.js"></script><!--/SCRIPTS-->
 </body>
 </html>
