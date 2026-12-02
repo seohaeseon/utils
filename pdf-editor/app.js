@@ -7,6 +7,7 @@
 
 const { PDFDocument, degrees } = PDFLib;
 const SINGLE = !!document.getElementById('src-assets');   // 단일 파일 배포본 여부
+const NATIVE = typeof window.AndroidBridge === 'object' && window.AndroidBridge !== null;   // Android 앱 안에서 실행 중
 let pdfjsLib = null;
 
 const FONT = '"Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic","Noto Sans CJK KR",sans-serif';
@@ -100,7 +101,32 @@ function safeName(n, ext) {
   if (ext && !n.toLowerCase().endsWith(ext)) n += ext;
   return n.slice(0, 180);
 }
-function download(data, name, type) {
+/* Android 앱: 네이티브 저장/인쇄 브리지로 바이트 전달 (조각 단위 base64) */
+const nativeWaits = new Map(); let nativeSeq = 0;
+window.__nativeDone = (id, ok, info) => { const w = nativeWaits.get(id); if (w) { nativeWaits.delete(id); w({ ok, info }); } };
+async function toNative(data, name, type, action) {
+  const u8 = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+  const B = window.AndroidBridge, id = B.begin(name, type || 'application/octet-stream');
+  if (id < 0) throw new Error('임시 파일을 만들 수 없습니다');
+  B.setName(id, name);
+  const CH = 3 * 256 * 1024;
+  for (let o = 0; o < u8.length; o += CH) {
+    const part = u8.subarray(o, o + CH); let bin = '';
+    for (let i = 0; i < part.length; i += 0x8000) bin += String.fromCharCode.apply(null, part.subarray(i, i + 0x8000));
+    if (!B.append(id, btoa(bin))) throw new Error('임시 파일 쓰기 실패 (저장 공간 부족?)');
+    if ((o / CH) % 8 === 7) await tick();
+  }
+  const done = new Promise((r) => nativeWaits.set(id, r));
+  action === 'print' ? B.print(id, name) : B.save(id);
+  return done;
+}
+async function download(data, name, type) {
+  if (NATIVE) {
+    idle();
+    const r = await toNative(data, name, type, 'save');
+    if (!r.ok) throw Object.assign(new Error('저장을 취소했습니다'), { cancelled: true });
+    return;
+  }
   const blob = data instanceof Blob ? data : new Blob([data], { type });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a'); a.href = url; a.download = name; a.rel = 'noopener';
@@ -175,10 +201,11 @@ function makeZip(files) {   // files: [{name, data:Uint8Array}]
   e.setUint32(12, csz, true); e.setUint32(16, off, true);
   return new Blob([...parts, ...central, new Uint8Array(e.buffer)], { type: 'application/zip' });
 }
-function saveMany(files, zipName, type) {
-  if (files.length === 1) { download(files[0].data, files[0].name, type); return files[0].name; }
-  download(makeZip(files), zipName, 'application/zip'); return zipName;
+async function saveMany(files, zipName, type) {
+  if (files.length === 1) { await download(files[0].data, files[0].name, type); return files[0].name; }
+  await download(makeZip(files), zipName, 'application/zip'); return zipName;
 }
+const cancelled = (e) => e && e.cancelled;
 
 /* 이미지 DPI 메타데이터 기록 (PNG pHYs / JPEG JFIF) */
 function pngSetDpi(u8, dpi) {
@@ -679,14 +706,18 @@ $('saveCopy').onclick = async () => {
   try {
     const bytes = await buildBytes(true);
     await loadPdfLib(bytes, '결과');        // 결과물 무결성 검증(다시 읽히는지)
-    download(bytes, name, 'application/pdf');
+    await download(bytes, name, 'application/pdf');
     S.dirty = false;
     toast(bytes === S.origBytes ? `원본과 동일한 사본을 저장했습니다: ${name}` : `저장했습니다: ${name}`);
-  } catch (e) { alert('저장 실패: ' + (e.message || e)); } finally { idle(); }
+  } catch (e) { if (cancelled(e)) toast(e.message); else alert('저장 실패: ' + (e.message || e)); } finally { idle(); }
 };
 $('saveImg').onclick = () => { $('saveSheet').hidden = true; openImgExport(''); };
 $('saveSplit').onclick = () => { $('saveSheet').hidden = true; openSplit(''); };
-$('savePrint').onclick = () => { $('saveSheet').hidden = true; $('prRange').value = ''; $('printModal').hidden = false; };
+$('savePrint').onclick = () => {
+  $('saveSheet').hidden = true; $('prRange').value = '';
+  $('prDpi').closest('label').hidden = $('prFit').closest('label').hidden = NATIVE;   // 앱은 벡터 인쇄 + 시스템 인쇄 설정 사용
+  $('printModal').hidden = false;
+};
 
 /* ═════════ PDF → 이미지 ═════════ */
 let imgFmt = 'png';
@@ -743,9 +774,9 @@ $('imgGo').onclick = async () => {
       data = ext === 'png' ? pngSetDpi(data, r.dpi) : jpegSetDpi(data, r.dpi);
       files.push({ name: `${safeName(baseName())}_p${pad3(idx[k] + 1)}.${ext}`, data });
     }
-    const saved = saveMany(files, `${safeName(baseName())}_${ext}.zip`, type);
+    const saved = await saveMany(files, `${safeName(baseName())}_${ext}.zip`, type);
     toast(`저장했습니다: ${saved}` + (cappedAny ? ' (일부 페이지는 기기 한계로 해상도 제한)' : ''), 4000);
-  } catch (e) { alert('변환 실패: ' + (e.message || e)); }
+  } catch (e) { if (cancelled(e)) toast(e.message); else alert('변환 실패: ' + (e.message || e)); }
   finally { if (pdf && pdf !== S.pdf) await closePdf(pdf); idle(); }
 };
 
@@ -791,8 +822,8 @@ $('spGo').onclick = async () => {
       const name = groups.length === 1 ? `${b}_${lbl}.pdf` : `${b}_${String(k + 1).padStart(Math.max(2, w), '0')}_${lbl}.pdf`;
       files.push({ name: safeName(name, '.pdf'), data: await subsetPdf(src, g) });
     }
-    toast('저장했습니다: ' + saveMany(files, `${b}_분할.zip`, 'application/pdf'), 4000);
-  } catch (e) { alert('분할 실패: ' + (e.message || e)); } finally { idle(); }
+    toast('저장했습니다: ' + await saveMany(files, `${b}_분할.zip`, 'application/pdf'), 4000);
+  } catch (e) { if (cancelled(e)) toast(e.message); else alert('분할 실패: ' + (e.message || e)); } finally { idle(); }
 };
 
 /* ═════════ 인쇄 ═════════ */
@@ -803,6 +834,14 @@ $('prGo').onclick = async () => {
   let idx; try { idx = parseRange($('prRange').value, S.pages.length); } catch (e) { alert(e.message); return; }
   const dpi = +$('prDpi').value, fit = $('prFit').value === 'fit';
   $('printModal').hidden = true; busy('인쇄 준비…'); clearPrint();
+  if (NATIVE) {   // 이미지로 바꾸지 않고 벡터 PDF 그대로 인쇄 → 가장 정밀
+    try {
+      const src = await loadPdfLib(await buildBytes($('prAnn').checked));
+      const bytes = idx.length === S.pages.length && idx.every((v, k) => v === k) ? await src.save() : await subsetPdf(src, idx);
+      idle(); await toNative(bytes, `${safeName(baseName())}.pdf`, 'application/pdf', 'print');
+    } catch (e) { alert('인쇄 실패: ' + (e.message || e)); } finally { idle(); }
+    return;
+  }
   let pdf = null;
   try {
     const bytes = await buildBytes($('prAnn').checked);
@@ -1117,7 +1156,34 @@ window.addEventListener('keydown', (e) => {
 
 /* ═════════ 시작 ═════════ */
 buildTools(); applyToolUI(); updateUI();
+/* Android 뒤로가기: 열린 창부터 닫기 */
+window.__nativeBack = () => {
+  const open = [...document.querySelectorAll('.modal')].filter((m) => !m.hidden);
+  if (open.length) { const m = open[open.length - 1]; if (m.id === 'listModal') LM = null; m.hidden = true; return true; }
+  if (S.sel) { S.sel = null; redrawAll(); updateCtx(); return true; }
+  if (S.tool !== 'hand') { setTool('hand'); return true; }
+  if (S.dirty) { if (!confirm('저장하지 않은 변경 사항이 있습니다. 앱을 닫을까요?')) return true; }
+  return false;
+};
+/* 다른 앱에서 "PDF 편집기로 열기" 한 파일 받기 */
+window.__nativeOpen = async () => {
+  if (!NATIVE) return;
+  let info; try { info = JSON.parse(window.AndroidBridge.pending() || 'null'); } catch (_) { info = null; }
+  if (!info) return;
+  if (S.dirty && !confirm('저장하지 않은 변경 사항이 있습니다. 새 파일을 열까요?')) { window.AndroidBridge.pendingDone(); return; }
+  busy('PDF 여는 중…');
+  try {
+    const out = new Uint8Array(info.size); let o = 0;
+    for (let i = 0; i < info.chunks; i++) { const p = b64ToBytes(window.AndroidBridge.pendingChunk(i)); out.set(p, o); o += p.length; }
+    window.AndroidBridge.pendingDone();
+    await loadPdfLib(out, info.name);
+    S.dirty = false; await openBytes(out, safeName(info.name, '.pdf'));
+  } catch (e) { alert(e.message || e); } finally { idle(); updateUI(); }
+};
 pdfReady.then(() => {
-  $('secState').textContent = SINGLE ? '🔒 네트워크 차단됨 · 이 파일 하나로 동작 · pdf.js ' + pdfjsLib.version : 'pdf.js ' + pdfjsLib.version + ' (개발 모드)';
+  const v = NATIVE ? (() => { try { return JSON.parse(window.AndroidBridge.info()).version; } catch (_) { return '?'; } })() : '';
+  $('secState').textContent = NATIVE ? `🔒 인터넷 권한 없는 앱 · v${v} · pdf.js ${pdfjsLib.version}`
+    : SINGLE ? '🔒 네트워크 차단됨 · 이 파일 하나로 동작 · pdf.js ' + pdfjsLib.version : 'pdf.js ' + pdfjsLib.version + ' (개발 모드)';
+  if (NATIVE) window.__nativeOpen();
 }).catch((e) => { $('secState').textContent = '⚠️ PDF 엔진을 불러오지 못했습니다: ' + (e.message || e); });
 if (location.hash === '#test') window.__S = S;   // 자동 테스트 전용

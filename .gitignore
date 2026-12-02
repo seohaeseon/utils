@@ -1,0 +1,7 @@
+pdf-editor/node_modules/
+pdf-editor/android/.gradle/
+pdf-editor/android/build/
+pdf-editor/android/app/build/
+pdf-editor/android/local.properties
+*.jks
+*.keystore

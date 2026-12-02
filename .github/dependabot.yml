@@ -1,0 +1,17 @@
+# 의존성 자동 점검: 워크플로 액션, npm(라이브러리), Gradle(빌드 도구)
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
+  - package-ecosystem: npm
+    directory: /pdf-editor
+    schedule: { interval: weekly }
+    cooldown: { default-days: 3 }
+    groups:
+      runtime: { dependency-type: production }
+  - package-ecosystem: gradle
+    directory: /pdf-editor/android
+    schedule: { interval: weekly }
+    cooldown: { default-days: 3 }

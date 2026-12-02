@@ -1,0 +1,43 @@
+# 코드 정적 보안 분석 (JavaScript 앱 코드 + Android Java 코드)
+name: pdf-editor codeql
+
+on:
+  push:
+    branches: [main]
+    paths: ['pdf-editor/**']
+  pull_request:
+    paths: ['pdf-editor/**']
+  schedule:
+    - cron: '41 19 * * 1'   # 매주 화요일 04:41 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  analyze:
+    runs-on: ubuntu-24.04
+    permissions:
+      security-events: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [javascript-typescript, java-kotlin]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-extended
+          config: |
+            paths:
+              - pdf-editor/app.js
+              - pdf-editor/tools
+              - pdf-editor/android/app/src
+      - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          category: /language:${{ matrix.language }}

@@ -1,0 +1,170 @@
+# PDF 편집기: 테스트 → 단일 HTML 빌드 → Android APK 빌드·서명·검증 → (main) 배포
+name: pdf-editor build
+
+on:
+  push:
+    branches: [main, 'ccr-*']
+    paths: ['pdf-editor/**', '.github/workflows/pdf-editor*.yml']
+  pull_request:
+    paths: ['pdf-editor/**', '.github/workflows/pdf-editor*.yml']
+  workflow_dispatch:
+    inputs:
+      release:
+        description: '배포(릴리스) 만들기'
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      ref: { type: string, required: false, default: '' }
+      release: { type: boolean, required: false, default: true }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdf-editor-${{ github.ref }}-${{ inputs.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: pdf-editor
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: 의존성 설치 (lockfile 무결성 해시 검증)
+        run: npm ci --ignore-scripts
+
+      - name: 취약점 점검 (npm audit)
+        run: npm audit --omit=dev --omit=optional --audit-level=low
+
+      - name: lib/ 가 lockfile 의 패키지와 정확히 일치하는지 확인
+        run: |
+          npm run vendor
+          git diff --exit-code -- lib || { echo "::error::lib/ 가 package-lock.json 과 다릅니다"; exit 1; }
+          test -z "$(git status --porcelain -- lib)" || { echo "::error::lib/ 에 추적되지 않은 파일"; git status --porcelain -- lib; exit 1; }
+
+      - name: 단일 HTML 빌드
+        run: npm run build
+
+      - name: 기능·보안 테스트 (오프라인 file://)
+        run: |
+          npx playwright install --with-deps chromium
+          npm test
+
+      - id: ver
+        run: echo "version=$(cat VERSION)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          gradle-version: '8.14.3'
+
+      - name: 서명 키 준비
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            {
+              echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks"
+              echo "ANDROID_KEYSTORE_PASSWORD=$KS_PASS"
+              echo "ANDROID_KEY_ALIAS=$KEY_ALIAS"
+              echo "ANDROID_KEY_PASSWORD=$KEY_PASS"
+            } >> "$GITHUB_ENV"
+            echo "SIGNED=release" >> "$GITHUB_ENV"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 비밀값이 없어 임시 키로 서명합니다 (업데이트 설치 불가, 시험용)."
+            P=$(openssl rand -hex 16)
+            keytool -genkeypair -keystore "$RUNNER_TEMP/temp.jks" -storepass "$P" -keypass "$P" -alias temp \
+              -keyalg RSA -keysize 3072 -validity 30 -dname "CN=TEMP TEST KEY" >/dev/null 2>&1
+            {
+              echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/temp.jks"
+              echo "ANDROID_KEYSTORE_PASSWORD=$P"
+              echo "ANDROID_KEY_ALIAS=temp"
+              echo "ANDROID_KEY_PASSWORD=$P"
+            } >> "$GITHUB_ENV"
+            echo "SIGNED=temp" >> "$GITHUB_ENV"
+          fi
+
+      - name: APK 빌드 + Android lint
+        working-directory: pdf-editor/android
+        run: gradle --no-daemon assembleRelease lintRelease
+
+      - name: APK 보안 검증 (권한 0개, 서명, 디버그 불가)
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          echo "build-tools: $BT"
+          PERMS=$("$BT/aapt2" dump permissions "$APK" | grep -c "uses-permission" || true)
+          "$BT/aapt2" dump permissions "$APK"
+          [ "$PERMS" = "0" ] || { echo "::error::APK 가 권한을 요청합니다"; exit 1; }
+          "$BT/aapt2" dump badging "$APK" | grep -q "application-debuggable" && { echo "::error::debuggable APK"; exit 1; } || true
+          "$BT/apksigner" verify --verbose --print-certs "$APK"
+          mkdir -p out
+          NAME="pdf-editor-v$(cat VERSION)$([ "$SIGNED" = temp ] && echo -TEMPKEY).apk"
+          cp "$APK" "out/$NAME"
+          cp dist/pdf-editor.html "out/pdf-editor-v$(cat VERSION).html"
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pdf-editor-v${{ steps.ver.outputs.version }}
+          path: pdf-editor/out/
+          retention-days: 30
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && inputs.release) ||
+      (github.event_name == 'schedule' && inputs.release)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pdf-editor-v${{ needs.build.outputs.version }}
+          path: out
+      - name: 릴리스 만들기 (공개 저장소면 비공개 초안으로)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ls out/*TEMPKEY* >/dev/null 2>&1; then echo "::error::정식 서명 키 없이 배포할 수 없습니다"; exit 1; fi
+          if gh release view "pdf-editor-v$V" -R "$REPO" >/dev/null 2>&1; then echo "이미 있는 버전: v$V"; exit 0; fi
+          PRIVATE=$(gh api "repos/$REPO" --jq .private)
+          DRAFT=--draft; [ "$PRIVATE" = "true" ] && DRAFT=
+          gh release create "pdf-editor-v$V" out/* -R "$REPO" $DRAFT \
+            --title "PDF 편집기 v$V" \
+            --notes "온디바이스 전용 PDF 편집기 v$V
+
+          - 설치: \`pdf-editor-v$V.apk\` 를 Android 폰에서 열어 설치 (출처를 알 수 없는 앱 허용 필요)
+          - 기존 버전 위에 그대로 업데이트됩니다 (같은 서명 키)
+          - 무결성: SHA256SUMS.txt 와 비교
+          - 이 빌드는 자동 테스트(기능·보안)와 npm audit 를 통과했습니다."

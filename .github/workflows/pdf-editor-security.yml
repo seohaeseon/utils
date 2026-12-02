@@ -1,0 +1,91 @@
+# PDF 편집기 정기 보안 점검 (매일)
+#  1) npm audit / 새 버전 확인  2) 있으면 업데이트 → 테스트 → main 커밋 → APK 빌드·배포
+#  3) 자동으로 해결 못 한 문제는 이슈로 알림
+name: pdf-editor security
+
+on:
+  schedule:
+    - cron: '23 18 * * *'   # 매일 03:23 KST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdf-editor-security
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write   # 업데이트 커밋
+      issues: write     # 실패 알림
+    outputs:
+      update: ${{ steps.chk.outputs.update }}
+      sha: ${{ steps.commit.outputs.sha }}
+    defaults:
+      run:
+        working-directory: pdf-editor
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+
+      - id: chk
+        name: 취약점·새 버전 확인 및 적용
+        run: node tools/check-updates.js --apply
+
+      - name: 업데이트 후 재생성·테스트
+        if: steps.chk.outputs.update == 'true'
+        run: |
+          npm audit --omit=dev --omit=optional --audit-level=low
+          npm run vendor
+          npm run build
+          npx playwright install --with-deps chromium
+          npm test
+
+      - id: commit
+        name: main 에 커밋
+        if: steps.chk.outputs.update == 'true'
+        env:
+          SUMMARY: ${{ steps.chk.outputs.summary }}
+        run: |
+          git config user.name "pdf-editor-security-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A .
+          git commit -m "chore(pdf-editor): 보안 자동 업데이트 v$(cat VERSION) — $SUMMARY"
+          git push origin HEAD:main
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: 남은 취약점 확인
+        run: npm audit --omit=dev --omit=optional --audit-level=low
+
+      - name: 실패 시 이슈로 알림
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh issue create -R "${{ github.repository }}" \
+            --title "PDF 편집기 보안 점검 실패 ($(date -u +%F))" \
+            --body "자동 보안 점검/업데이트가 실패했습니다. 사람이 확인해야 합니다: $RUN" || true
+
+  release:
+    needs: scan
+    if: needs.scan.outputs.update == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/pdf-editor.yml
+    with:
+      ref: ${{ needs.scan.outputs.sha }}
+      release: true
+    secrets: inherit
